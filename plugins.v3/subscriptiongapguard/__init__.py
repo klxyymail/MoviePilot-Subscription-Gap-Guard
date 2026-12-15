@@ -1,17 +1,17 @@
 """订阅缺集哨兵 —— MoviePilot V3 订阅缺集巡检与保守自愈插件。
 
-插件按定时周期读取 Emby 实际季集，与 MoviePilot 普通电视剧订阅的 note、
-lack_episode、total_episode 对账。首次或不足稳定次数时只推送差异报告；连续多次
-出现同一差异后，插件才会把 note 修正到 Emby 实际库存，并触发一次手动订阅搜索。
+插件按定时周期读取媒体服务器实际季集，与 MoviePilot 普通电视剧订阅的 note、
+lack_episode、total_episode 对账。支持的媒体服务器类型由运行时服务目录决定，
+当前覆盖 Emby 与飞牛影视。首次或不足稳定次数时只推送差异报告；连续多次出现
+同一差异后，插件才会把 note 修正到媒体库实际库存，并触发一次手动订阅搜索。
 
 边界：插件只处理活动电视剧订阅，不处理订阅历史，不删文件，不删除种子，不直接
-修改 Emby。自动修复会改写订阅 note 与 lack_episode，因此默认要求连续两次检出
-同一问题。
+修改媒体服务器。自动修复会改写订阅 note 与 lack_episode，因此默认要求连续两次
+检出同一问题。
 """
 
 from __future__ import annotations
 
-import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -26,11 +26,11 @@ except Exception:  # pragma: no cover - documentation/offline import compatibili
     _BODY_DEFAULT = None  # type: ignore[assignment]
 
 from app.chain.subscribe import SubscribeChain
-from app.db.subscribe_oper import SubscribeOper
-from app.plugins import _PluginBase
+from app.db.oper.subscribe import SubscribeOper
 from app.sdk.logging import logger
+from app.sdk.plugin import _PluginBase
 from app.sdk.services import MediaServerHelper
-from app.schemas.types import EventType, MessageType
+from app.schemas.types import MessageType
 
 from .core import (
     build_repair_payload,
@@ -55,18 +55,19 @@ class Response(BaseModel):
 
 
 class SubscriptionGapGuard(_PluginBase):
-    """定时巡检 Emby 与 MoviePilot 订阅事实差异的 V3 插件。"""
+    """定时巡检媒体库与 MoviePilot 订阅事实差异的 V3 插件。"""
 
     plugin_name = "订阅缺集哨兵"
-    plugin_desc = "定时比较 Emby 实际季集与 MoviePilot 订阅进度，先报告，确认稳定后保守修复并补搜。"
-    plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/clean.png"
-    plugin_version = "1.0.0"
-    plugin_author = "klxyymail"
-    author_url = "https://github.com/klxyymail"
+    plugin_desc = "定时比较媒体服务器实际季集与 MoviePilot 订阅进度，先报告，确认稳定后保守修复并补搜。"
+    plugin_icon = "clean.png"
+    plugin_version = "1.0.1"
+    plugin_author = "Community Contributor"
     plugin_config_prefix = "subscriptiongapguard_"
     plugin_order = 93
     auth_level = 1
     system_version = ">=3.2.14"
+
+    _server_types = frozenset({"emby", "trimemedia", "Emby", "TrimeMedia"})
 
     _enabled: bool = False
     _cron: str = "10 3 * * *"
@@ -166,14 +167,18 @@ class SubscriptionGapGuard(_PluginBase):
     # Form / page / API
     # ------------------------------------------------------------------
     @staticmethod
-    def _server_options() -> List[Dict[str, str]]:
+    def _supported_type(value: Any) -> bool:
+        return str(value or "").strip() in SubscriptionGapGuard._server_types
+
+    @classmethod
+    def _server_options(cls) -> List[Dict[str, str]]:
         options: List[Dict[str, str]] = []
         try:
-            services = MediaServerHelper().get_services(type_filter="emby") or {}
+            services = MediaServerHelper().get_services() or {}
         except Exception:  # noqa: BLE001
             services = {}
-        for name in services.keys():
-            if name:
+        for name, info in services.items():
+            if name and cls._supported_type(getattr(info, "type", None)):
                 options.append({"title": str(name), "value": str(name)})
         return options
 
@@ -233,10 +238,10 @@ class SubscriptionGapGuard(_PluginBase):
                                         "component": "VSelect",
                                         "props": {
                                             "model": "media_servers",
-                                            "label": "检查的 Emby 服务",
+                                            "label": "检查的媒体服务器",
                                             "items": server_options,
                                             "multiple": True,
-                                            "hint": "留空表示检查全部已启用的 Emby 服务。",
+                                            "hint": "可选 Emby 与飞牛影视；留空表示检查全部已启用的受支持服务。",
                                             "persistentHint": True,
                                         },
                                     }
@@ -525,16 +530,16 @@ class SubscriptionGapGuard(_PluginBase):
             return None
         return str(getattr(source, "value", source)).strip().lower() or None
 
-    def _selected_services(self) -> List[Tuple[str, Any]]:
-        services = MediaServerHelper().get_services(type_filter="emby") or {}
+    def _selected_services(self) -> List[Tuple[str, str, Any]]:
+        services = MediaServerHelper().get_services() or {}
         selected = set(self._media_servers)
-        result: List[Tuple[str, Any]] = []
+        result: List[Tuple[str, str, Any]] = []
         for name, info in services.items():
-            if not name:
+            if not name or not self._supported_type(getattr(info, "type", None)):
                 continue
             if selected and name not in selected:
                 continue
-            result.append((str(name), info.instance))
+            result.append((str(name), str(getattr(info, "type", "") or ""), info.instance))
         return result
 
     def _library_selected(self, library: Any) -> bool:
@@ -574,9 +579,9 @@ class SubscriptionGapGuard(_PluginBase):
     def _iter_series(self) -> Tuple[List[Dict[str, Any]], List[str]]:
         series: List[Dict[str, Any]] = []
         errors: List[str] = []
-        for server_name, instance in self._selected_services():
+        for server_name, server_type, instance in self._selected_services():
             try:
-                libraries = instance.mediaserver_librarys(server="emby") or []
+                libraries = instance.mediaserver_librarys(server=server_name) or []
             except Exception as error:  # noqa: BLE001
                 errors.append(f"{server_name}: 读取媒体库失败 {error}")
                 continue
@@ -587,34 +592,41 @@ class SubscriptionGapGuard(_PluginBase):
                 if not library_id:
                     continue
                 try:
-                    items = instance.mediaserver_items(server="emby", library_id=library_id) or []
-                    for item in items:
-                        if not item:
-                            continue
-                        item_type = str(getattr(item, "item_type", "") or "").strip().lower()
-                        if item_type not in {"series", "tv"}:
-                            continue
-                        try:
-                            season_infos = instance.mediaserver_tv_episodes(
-                                server="emby", item_id=str(getattr(item, "item_id", "") or "")
-                            ) or []
-                        except Exception as error:  # noqa: BLE001
-                            errors.append(
-                                f"{server_name}/{getattr(item, 'title', '未知')}: 读取分集失败 {error}"
-                            )
-                            continue
-                        series.append(
-                            {
-                                "server": server_name,
-                                "library": str(getattr(library, "name", "") or ""),
-                                "item": item,
-                                "seasons": season_episodes(season_infos),
-                            }
-                        )
-                        if len(series) >= self._max_series:
-                            return series, errors
+                    items = list(
+                        instance.mediaserver_items(server=server_name, library_id=library_id) or []
+                    )
                 except Exception as error:  # noqa: BLE001
                     errors.append(f"{server_name}/{getattr(library, 'name', '未知')}: 列举条目失败 {error}")
+                    continue
+                for item in items:
+                    if not item:
+                        continue
+                    item_type = str(getattr(item, "item_type", "") or "").strip().lower()
+                    if item_type not in {"series", "tv", "show", "电视剧", "剧集"}:
+                        continue
+                    item_id = str(getattr(item, "item_id", "") or "")
+                    if not item_id:
+                        continue
+                    try:
+                        season_infos = instance.mediaserver_tv_episodes(
+                            server=server_name, item_id=item_id
+                        ) or []
+                    except Exception as error:  # noqa: BLE001
+                        errors.append(
+                            f"{server_name}/{getattr(item, 'title', '未知')}: 读取分集失败 {error}"
+                        )
+                        continue
+                    series.append(
+                        {
+                            "server": server_name,
+                            "server_type": server_type,
+                            "library": str(getattr(library, "name", "") or ""),
+                            "item": item,
+                            "seasons": season_episodes(season_infos),
+                        }
+                    )
+                    if len(series) >= self._max_series:
+                        return series, errors
         return series, errors
 
     def _send_report(self, report: Dict[str, Any]) -> None:
@@ -643,114 +655,127 @@ class SubscriptionGapGuard(_PluginBase):
         scanned_subscriptions = 0
         now_text = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-        for entry in series:
-            item = entry["item"]
-            seasons: Dict[int, set] = entry["seasons"]
-            for subscribe in subscribes:
-                if str(getattr(subscribe, "type", "") or "").upper() not in {"TV", "电视剧"}:
-                    continue
-                state_code = str(getattr(subscribe, "state", "") or "").upper()
-                if self._include_states and state_code not in self._include_states:
-                    continue
-                matched, confidence = self._subscription_matches_item(subscribe, item)
-                if not matched:
-                    continue
-                season = to_int(getattr(subscribe, "season", None)) or 1
-                actual = set(seasons.get(season) or set())
-                if not actual:
-                    continue
-                scanned_subscriptions += 1
+        for subscribe in subscribes:
+            if str(getattr(subscribe, "type", "") or "").upper() not in {"TV", "电视剧"}:
+                continue
+            state_code = str(getattr(subscribe, "state", "") or "").upper()
+            if self._include_states and state_code not in self._include_states:
+                continue
 
-                note = parse_episode_numbers(getattr(subscribe, "note", None))
-                expected = expected_episodes(
-                    getattr(subscribe, "start_episode", None),
-                    getattr(subscribe, "total_episode", None),
-                    self._max_episodes,
-                )
-                if not expected:
-                    continue
-                gap = compute_gap(
-                    note=note,
-                    actual=actual,
-                    expected=expected,
-                    host_lack=getattr(subscribe, "lack_episode", None),
-                    min_false_present=self._min_false_present,
-                )
-                if not gap:
-                    continue
+            matches: List[Tuple[Dict[str, Any], str]] = []
+            for entry in series:
+                matched, confidence = self._subscription_matches_item(subscribe, entry["item"])
+                if matched:
+                    matches.append((entry, confidence))
+            if not matches:
+                continue
 
-                sid = to_int(getattr(subscribe, "id", None))
-                if sid is None:
-                    continue
-                fp = fingerprint(
-                    entry["server"],
-                    getattr(item, "item_id", ""),
-                    sid,
-                    season,
-                    gap["false_present"],
-                )
-                record = state.get(fp) if isinstance(state.get(fp), dict) else {}
-                count = int(record.get("count") or 0) + 1
-                repaired_once = bool(record.get("repaired_once"))
-                record.update(
-                    {
-                        "count": count,
-                        "first_seen": record.get("first_seen") or now_text,
-                        "last_seen": now_text,
-                        "subscription_id": sid,
-                        "title": str(getattr(subscribe, "name", "") or ""),
+            season = to_int(getattr(subscribe, "season", None)) or 1
+            actual_by_server: Dict[str, set] = {}
+            for entry, _confidence in matches:
+                actual = set(entry["seasons"].get(season) or set())
+                if actual:
+                    actual_by_server[entry["server"]] = actual
+            if not actual_by_server:
+                continue
+            scanned_subscriptions += 1
+
+            actual: set = set()
+            for episodes in actual_by_server.values():
+                actual |= episodes
+            note = parse_episode_numbers(getattr(subscribe, "note", None))
+            expected = expected_episodes(
+                getattr(subscribe, "start_episode", None),
+                getattr(subscribe, "total_episode", None),
+                self._max_episodes,
+            )
+            if not expected:
+                continue
+            gap = compute_gap(
+                note=note,
+                actual=actual,
+                expected=expected,
+                host_lack=getattr(subscribe, "lack_episode", None),
+                min_false_present=self._min_false_present,
+            )
+            if not gap:
+                continue
+
+            sid = to_int(getattr(subscribe, "id", None))
+            if sid is None:
+                continue
+            servers = sorted(actual_by_server)
+            fp = fingerprint(
+                ",".join(servers),
+                sid,
+                season,
+                gap["false_present"],
+            )
+            record = state.get(fp) if isinstance(state.get(fp), dict) else {}
+            count = int(record.get("count") or 0) + 1
+            repaired_once = bool(record.get("repaired_once"))
+            record.update(
+                {
+                    "count": count,
+                    "first_seen": record.get("first_seen") or now_text,
+                    "last_seen": now_text,
+                    "subscription_id": sid,
+                    "title": str(getattr(subscribe, "name", "") or ""),
+                }
+            )
+
+            action = f"观察 {count}/{self._stable_cycles}，暂不修复"
+            repair_error = ""
+            if dry_run:
+                action = "只读巡检，未修复"
+            elif not self._auto_repair:
+                action = "自动修复已关闭，仅报告"
+            elif repaired_once:
+                action = "已自动修复过但仍检出差异，请人工检查"
+            elif count >= self._stable_cycles:
+                payload = build_repair_payload(note, actual, expected, gap)
+                payload["state"] = "R"
+                payload["last_update"] = now_text
+                priority = getattr(subscribe, "episode_priority", None)
+                if isinstance(priority, dict):
+                    false_present = set(gap["false_present"])
+                    payload["episode_priority"] = {
+                        key: value
+                        for key, value in priority.items()
+                        if to_int(key) not in false_present
                     }
-                )
+                try:
+                    SubscribeOper().update(sid, payload)
+                    if self._auto_search:
+                        SubscribeChain().search(sid=sid, manual=True)
+                    record["repaired_once"] = True
+                    record["repaired_at"] = now_text
+                    action = "已修正订阅进度并触发补搜"
+                except Exception as error:  # noqa: BLE001
+                    repair_error = str(error)
+                    action = f"自动修复失败：{error}"
 
-                action = f"观察 {count}/{self._stable_cycles}，暂不修复"
-                repair_error = ""
-                if dry_run:
-                    action = "只读巡检，未修复"
-                elif not self._auto_repair:
-                    action = "自动修复已关闭，仅报告"
-                elif repaired_once:
-                    action = "已自动修复过但仍检出差异，请人工检查"
-                elif count >= self._stable_cycles:
-                    payload = build_repair_payload(note, actual, expected, gap)
-                    payload["state"] = "R"
-                    payload["last_update"] = now_text
-                    priority = getattr(subscribe, "episode_priority", None)
-                    if isinstance(priority, dict):
-                        false_present = set(gap["false_present"])
-                        payload["episode_priority"] = {
-                            key: value
-                            for key, value in priority.items()
-                            if to_int(key) not in false_present
-                        }
-                    try:
-                        SubscribeOper().update(sid, payload)
-                        if self._auto_search:
-                            SubscribeChain().search(sid=sid, manual=True)
-                        record["repaired_once"] = True
-                        record["repaired_at"] = now_text
-                        action = "已修正订阅进度并触发补搜"
-                    except Exception as error:  # noqa: BLE001
-                        repair_error = str(error)
-                        action = f"自动修复失败：{error}"
-
-                state[fp] = record
-                issues.append(
-                    {
-                        "subscription_id": sid,
-                        "title": str(getattr(subscribe, "name", "") or ""),
-                        "season": season,
-                        "server": entry["server"],
-                        "library": entry["library"],
-                        "item_id": str(getattr(item, "item_id", "") or ""),
-                        "confidence": confidence,
-                        "false_present": gap["false_present"],
-                        "actual_missing_count": gap["actual_missing_count"],
-                        "host_lack": gap["host_lack"],
-                        "action": action,
-                        "repair_error": repair_error,
-                        "fingerprint": fp,
-                    }
-                )
+            state[fp] = record
+            issues.append(
+                {
+                    "subscription_id": sid,
+                    "title": str(getattr(subscribe, "name", "") or ""),
+                    "season": season,
+                    "servers": servers,
+                    "server": servers[0],
+                    "libraries": sorted({entry["library"] for entry, _ in matches}),
+                    "item_ids": sorted(
+                        {str(getattr(entry["item"], "item_id", "") or "") for entry, _ in matches}
+                    ),
+                    "confidence": matches[0][1],
+                    "false_present": gap["false_present"],
+                    "actual_missing_count": gap["actual_missing_count"],
+                    "host_lack": gap["host_lack"],
+                    "action": action,
+                    "repair_error": repair_error,
+                    "fingerprint": fp,
+                }
+            )
 
         active_fingerprints = {issue["fingerprint"] for issue in issues}
         for key in list(state.keys()):
@@ -758,7 +783,7 @@ class SubscriptionGapGuard(_PluginBase):
                 state.pop(key, None)
 
         lines = [
-            f"扫描 Emby 剧集：{len(series)}",
+            f"扫描媒体库剧集：{len(series)}",
             f"匹配订阅：{scanned_subscriptions}",
             f"发现异常：{len(issues)}",
         ]
@@ -766,15 +791,17 @@ class SubscriptionGapGuard(_PluginBase):
             lines.append(f"读取错误：{len(errors)}")
             lines.extend(f"- {error}" for error in errors[:10])
         for index, issue in enumerate(issues[:30], start=1):
+            server_text = "+".join(issue["servers"])
+            library_text = ",".join(issue["libraries"])
             lines.append(
                 f"{index}. {issue['title']} S{issue['season']}（订阅 {issue['subscription_id']}，"
-                f"{issue['server']}/{issue['library']}）"
+                f"{server_text}/{library_text}）"
             )
             lines.append(
                 f"   note 误记存在：E{format_episodes(issue['false_present'])}"
             )
             lines.append(
-                f"   Emby 实际缺 {issue['actual_missing_count']} 集；MP lack_episode={issue['host_lack']}；"
+                f"   媒体库实际共缺 {issue['actual_missing_count']} 集；MP lack_episode={issue['host_lack']}；"
                 f"匹配方式={issue['confidence']}"
             )
             lines.append(f"   处理：{issue['action']}")
