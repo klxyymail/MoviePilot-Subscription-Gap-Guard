@@ -25,6 +25,7 @@ try:
 except Exception:  # pragma: no cover - documentation/offline import compatibility
     _BODY_DEFAULT = None  # type: ignore[assignment]
 
+from app.chain.mediaserver import MediaServerChain
 from app.chain.subscribe import SubscribeChain
 from app.db.oper.subscribe import SubscribeOper
 from app.sdk.logging import logger
@@ -60,7 +61,7 @@ class SubscriptionGapGuard(_PluginBase):
     plugin_name = "订阅缺集哨兵"
     plugin_desc = "定时比较媒体服务器实际季集与 MoviePilot 订阅进度，先报告，确认稳定后保守修复并补搜。"
     plugin_icon = "clean.png"
-    plugin_version = "1.0.1"
+    plugin_version = "1.0.2"
     plugin_author = "Community Contributor"
     plugin_config_prefix = "subscriptiongapguard_"
     plugin_order = 93
@@ -530,16 +531,16 @@ class SubscriptionGapGuard(_PluginBase):
             return None
         return str(getattr(source, "value", source)).strip().lower() or None
 
-    def _selected_services(self) -> List[Tuple[str, str, Any]]:
+    def _selected_services(self) -> List[Tuple[str, str]]:
         services = MediaServerHelper().get_services() or {}
         selected = set(self._media_servers)
-        result: List[Tuple[str, str, Any]] = []
+        result: List[Tuple[str, str]] = []
         for name, info in services.items():
             if not name or not self._supported_type(getattr(info, "type", None)):
                 continue
             if selected and name not in selected:
                 continue
-            result.append((str(name), str(getattr(info, "type", "") or ""), info.instance))
+            result.append((str(name), str(getattr(info, "type", "") or "")))
         return result
 
     def _library_selected(self, library: Any) -> bool:
@@ -579,9 +580,10 @@ class SubscriptionGapGuard(_PluginBase):
     def _iter_series(self) -> Tuple[List[Dict[str, Any]], List[str]]:
         series: List[Dict[str, Any]] = []
         errors: List[str] = []
-        for server_name, server_type, instance in self._selected_services():
+        chain = MediaServerChain()
+        for server_name, server_type in self._selected_services():
             try:
-                libraries = instance.mediaserver_librarys(server=server_name) or []
+                libraries = chain.librarys(server=server_name) or []
             except Exception as error:  # noqa: BLE001
                 errors.append(f"{server_name}: 读取媒体库失败 {error}")
                 continue
@@ -593,7 +595,7 @@ class SubscriptionGapGuard(_PluginBase):
                     continue
                 try:
                     items = list(
-                        instance.mediaserver_items(server=server_name, library_id=library_id) or []
+                        chain.items(server=server_name, library_id=library_id) or []
                     )
                 except Exception as error:  # noqa: BLE001
                     errors.append(f"{server_name}/{getattr(library, 'name', '未知')}: 列举条目失败 {error}")
@@ -608,7 +610,7 @@ class SubscriptionGapGuard(_PluginBase):
                     if not item_id:
                         continue
                     try:
-                        season_infos = instance.mediaserver_tv_episodes(
+                        season_infos = chain.episodes(
                             server=server_name, item_id=item_id
                         ) or []
                     except Exception as error:  # noqa: BLE001

@@ -3,13 +3,14 @@
     "name": "订阅缺集哨兵",
     "description": "定时比较媒体服务器实际季集与 MoviePilot 订阅进度，支持 Emby 与飞牛影视；发现 note 误记存在但媒体库实际缺集时，先报告，稳定后保守修复并补搜。",
     "labels": "订阅,Emby,飞牛影视,缺集,巡检,修复",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "icon": "clean.png",
     "author": "Community Contributor",
     "level": 1,
     "release": false,
     "system_version": ">=3.2.14",
     "history": {
+      "v1.0.2": "改用宿主 MediaServerChain 统一查询媒体库、条目与季集，修复实例对象无查询方法导致的巡检失败。",
       "v1.0.1": "修正 V3 运行时导入路径；支持 Emby 与飞牛影视；移除插件内所有外部地址。",
       "v1.0.0": "首次发布：定时巡检媒体库与活动电视剧订阅，先报告后按稳定次数保守修复 note、lack_episode 并触发订阅搜索。"
     }
