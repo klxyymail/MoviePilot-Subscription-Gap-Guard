@@ -4,7 +4,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "plugins.v3" / "subscriptiongapguard"))
 
-from core import  # noqa: E402
+from core import (  # noqa: E402
     build_repair_payload,
     compute_gap,
     expected_episodes,
