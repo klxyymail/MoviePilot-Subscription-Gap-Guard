@@ -1,4 +1,4 @@
-"""QB 停滞种子清理 —— MoviePilot V3 插件。
+"""QB 种子自动清理 —— MoviePilot V3 插件。
 
 把独立脚本 ``qb_stall_cleanup.py`` 的 qBittorrent 清理规则移植为 MoviePilot 插件：
 插件复用 MoviePilot 已配置的 qBittorrent 下载器，不再保存任何站点地址或访问令牌。
@@ -31,6 +31,7 @@ from app.sdk.scheduler import add_plugin_once_job
 from app.sdk.services import DownloaderHelper
 from app.schemas.types import MessageType
 
+from .autoupdate import DEFAULT_REPO_URL, check_and_update
 from .core import (
     DEFAULT_CRON,
     DEFAULT_DONE_HOURS,
@@ -50,10 +51,10 @@ from .core import (
 class QBStallCleanup(_PluginBase):
     """定时清理 qBittorrent 停滞、超时未完成与低上传做种任务的插件。"""
 
-    plugin_name = "QB停滞种子清理"
-    plugin_desc = "按进度、添加时长、任务状态、速度与「已整」做种时长清理 qBittorrent 停滞/超时种子；支持标签保护、试运行与通知。"
+    plugin_name = "QB种子自动清理"
+    plugin_desc = "按进度、添加时长、任务状态、速度与「已整」做种时长清理 qBittorrent 停滞/超时种子；支持标签保护、试运行、通知与自动更新。"
     plugin_icon = "Qbittorrent_A.png"
-    plugin_version = "1.0.0"
+    plugin_version = "1.1.0"
     plugin_author = "klxyymail"
     author_url = "https://github.com/klxyymail"
     plugin_config_prefix = "qbstallcleanup_"
@@ -61,7 +62,11 @@ class QBStallCleanup(_PluginBase):
     auth_level = 1
     system_version = ">=3.2.9"
 
-    LOG_TAG = "[QB停滞种子清理] "
+    LOG_TAG = "[QB种子自动清理] "
+
+    _auto_update = False
+    _update_repo = DEFAULT_REPO_URL
+    _update_cron = "30 4 * * *"
 
     _enabled = False
     _onlyonce = False
@@ -99,6 +104,9 @@ class QBStallCleanup(_PluginBase):
         self._yizheng_kbps = max(to_float(config.get("yizheng_kbps"), DEFAULT_YIZHENG_KBPS), 0.0)
         self._protect_tags = parse_tags(config.get("protect_tags")) or DEFAULT_PROTECT_TAGS
         self._done_protect_tags = parse_tags(config.get("done_protect_tags")) or DEFAULT_DONE_PROTECT_TAGS
+        self._auto_update = bool(config.get("auto_update", False))
+        self._update_repo = str(config.get("update_repo") or DEFAULT_REPO_URL).strip() or DEFAULT_REPO_URL
+        self._update_cron = str(config.get("update_cron") or "30 4 * * *").strip() or "30 4 * * *"
 
         stored = self.get_data("last_run")
         self._last_report = stored if isinstance(stored, dict) else {}
@@ -139,21 +147,63 @@ class QBStallCleanup(_PluginBase):
         self._enabled = False
 
     def get_service(self) -> List[Dict[str, Any]]:
-        """启用且 cron 合法时向宿主注册定时清理服务。"""
-        if not self._enabled or not self._cron:
+        """注册定时清理服务与（可选）自动更新服务。"""
+        if not self._enabled and not self._auto_update:
             return []
-        try:
-            trigger = CronTrigger.from_crontab(self._cron, timezone=settings.TZ)
-        except Exception as error:  # noqa: BLE001
-            logger.error(f"{self.LOG_TAG}定时周期无效：{self._cron}（{error}）")
-            return []
-        return [{
-            "id": self.__class__.__name__,
-            "name": "QB 停滞种子清理",
-            "trigger": trigger,
-            "func": self.run_cleanup,
-            "kwargs": {"manual": False},
-        }]
+        services: List[Dict[str, Any]] = []
+        if self._enabled and self._cron:
+            try:
+                trigger = CronTrigger.from_crontab(self._cron, timezone=settings.TZ)
+                services.append({
+                    "id": self.__class__.__name__,
+                    "name": "QB 种子自动清理",
+                    "trigger": trigger,
+                    "func": self.run_cleanup,
+                    "kwargs": {"manual": False},
+                })
+            except Exception as error:  # noqa: BLE001
+                logger.error(f"{self.LOG_TAG}定时周期无效：{self._cron}（{error}）")
+        if self._auto_update and self._update_cron:
+            try:
+                update_trigger = CronTrigger.from_crontab(self._update_cron, timezone=settings.TZ)
+                services.append({
+                    "id": f"{self.__class__.__name__}_AutoUpdate",
+                    "name": "QB种子自动清理-自动更新",
+                    "trigger": update_trigger,
+                    "func": self.run_auto_update,
+                    "kwargs": {},
+                })
+            except Exception as error:  # noqa: BLE001
+                logger.error(f"{self.LOG_TAG}自动更新周期无效：{self._update_cron}（{error}）")
+        return services
+
+    # ------------------------------------------------------------------
+    # 自动更新
+    # ------------------------------------------------------------------
+    def run_auto_update(self, manual: bool = False) -> Dict[str, Any]:
+        """检查仓库版本，必要时调用宿主接口更新本插件。"""
+        result = check_and_update(
+            plugin_id=self.__class__.__name__,
+            current_version=self.plugin_version,
+            repo_url=self._update_repo,
+            mp_domain=settings.MP_DOMAIN() or "",
+            api_token=settings.API_TOKEN or "",
+            logger=logger,
+            tag=self.LOG_TAG,
+        )
+        if manual and self._notify:
+            try:
+                self.post_message(
+                    mtype=MessageType.Plugin,
+                    title="【QB种子自动清理】自动更新",
+                    text=(
+                        f"本地版本 {result['local']}，仓库版本 {result['remote'] or '-'}；"
+                        f"{'已触发更新' if result['updated'] else result['message']}"
+                    ),
+                )
+            except Exception as error:  # noqa: BLE001
+                logger.warning(f"{self.LOG_TAG}自动更新通知失败：{error}")
+        return result
 
     # ------------------------------------------------------------------
     # 配置读写辅助
@@ -181,6 +231,9 @@ class QBStallCleanup(_PluginBase):
             "yizheng_kbps": self._yizheng_kbps,
             "protect_tags": ",".join(self._protect_tags),
             "done_protect_tags": ",".join(self._done_protect_tags),
+            "auto_update": self._auto_update,
+            "update_repo": self._update_repo,
+            "update_cron": self._update_cron,
         }
 
     @staticmethod
@@ -463,6 +516,31 @@ class QBStallCleanup(_PluginBase):
                                 "model": "done_protect_tags",
                                 "label": "已整标签（逗号分隔）",
                                 "hint": "100% 做种任务只有带该标签才会按规则 D 判断；未完成时受保护。",
+                                "persistentHint": True,
+                            }}]),
+                        ],
+                    },
+                    {
+                        "component": "VRow",
+                        "content": [
+                            col(4, [{"component": "VSwitch", "props": {
+                                "model": "auto_update",
+                                "label": "自动更新插件",
+                                "color": "primary",
+                                "hint": "开启后按检查周期比对仓库版本，发现新版本时自动重装本插件。",
+                                "persistentHint": True,
+                            }}]),
+                            col(4, [{"component": "VTextField", "props": {
+                                "model": "update_cron",
+                                "label": "更新检查周期（5 位 cron）",
+                                "placeholder": "30 4 * * *",
+                                "hint": "默认每天 04:30 检查一次。",
+                                "persistentHint": True,
+                            }}]),
+                            col(4, [{"component": "VTextField", "props": {
+                                "model": "update_repo",
+                                "label": "插件仓库地址",
+                                "hint": "自动更新使用的 GitHub 仓库地址。",
                                 "persistentHint": True,
                             }}]),
                         ],

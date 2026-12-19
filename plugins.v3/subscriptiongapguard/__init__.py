@@ -28,11 +28,13 @@ except Exception:  # pragma: no cover - documentation/offline import compatibili
 from app.chain.mediaserver import MediaServerChain
 from app.chain.subscribe import SubscribeChain
 from app.db.oper.subscribe import SubscribeOper
+from app.sdk.config import settings
 from app.sdk.logging import logger
 from app.sdk.plugin import _PluginBase
 from app.sdk.services import MediaServerHelper
 from app.schemas.types import MessageType
 
+from .autoupdate import DEFAULT_REPO_URL, check_and_update
 from .core import (
     build_repair_payload,
     compute_gap,
@@ -61,7 +63,7 @@ class SubscriptionGapGuard(_PluginBase):
     plugin_name = "订阅缺集哨兵"
     plugin_desc = "定时比较媒体服务器实际季集与 MoviePilot 订阅进度，先报告，确认稳定后保守修复并补搜。"
     plugin_icon = "clean.png"
-    plugin_version = "1.0.2"
+    plugin_version = "1.1.0"
     plugin_author = "Community Contributor"
     plugin_config_prefix = "subscriptiongapguard_"
     plugin_order = 93
@@ -83,6 +85,9 @@ class SubscriptionGapGuard(_PluginBase):
     _min_false_present: int = 1
     _notify_no_issue: bool = False
     _dry_run: bool = False
+    _auto_update: bool = False
+    _update_repo: str = DEFAULT_REPO_URL
+    _update_cron: str = "30 4 * * *"
     _cfg: Dict[str, Any] = {}
 
     def __init__(self) -> None:
@@ -132,6 +137,9 @@ class SubscriptionGapGuard(_PluginBase):
         self._min_false_present = max(1, to_int(cfg.get("min_false_present")) or 1)
         self._notify_no_issue = bool(cfg.get("notify_no_issue", False))
         self._dry_run = bool(cfg.get("dry_run", False))
+        self._auto_update = bool(cfg.get("auto_update", False))
+        self._update_repo = str(cfg.get("update_repo") or DEFAULT_REPO_URL).strip() or DEFAULT_REPO_URL
+        self._update_cron = str(cfg.get("update_cron") or "30 4 * * *").strip() or "30 4 * * *"
         stored = self.get_data("last_report")
         self._last_report = stored if isinstance(stored, dict) else {}
 
@@ -147,22 +155,63 @@ class SubscriptionGapGuard(_PluginBase):
         self._enabled = False
 
     def get_service(self) -> List[Dict[str, Any]]:
-        if not self._enabled or not self._cron:
+        if not self._enabled and not self._auto_update:
             return []
-        try:
-            trigger = CronTrigger.from_crontab(self._cron)
-        except Exception as error:  # noqa: BLE001
-            logger.error(f"订阅缺集哨兵定时配置错误：{error}")
-            return []
-        return [
-            {
-                "id": self.__class__.__name__,
-                "name": "订阅缺集巡检",
-                "trigger": trigger,
-                "func": self.scan_job,
-                "kwargs": {},
-            }
-        ]
+        services: List[Dict[str, Any]] = []
+        if self._enabled and self._cron:
+            try:
+                trigger = CronTrigger.from_crontab(self._cron)
+                services.append(
+                    {
+                        "id": self.__class__.__name__,
+                        "name": "订阅缺集巡检",
+                        "trigger": trigger,
+                        "func": self.scan_job,
+                        "kwargs": {},
+                    }
+                )
+            except Exception as error:  # noqa: BLE001
+                logger.error(f"订阅缺集哨兵定时配置错误：{error}")
+        if self._auto_update and self._update_cron:
+            try:
+                update_trigger = CronTrigger.from_crontab(self._update_cron)
+                services.append(
+                    {
+                        "id": f"{self.__class__.__name__}_AutoUpdate",
+                        "name": "订阅缺集哨兵-自动更新",
+                        "trigger": update_trigger,
+                        "func": self.run_auto_update,
+                        "kwargs": {},
+                    }
+                )
+            except Exception as error:  # noqa: BLE001
+                logger.error(f"订阅缺集哨兵自动更新周期错误：{error}")
+        return services
+
+    def run_auto_update(self, manual: bool = False) -> Dict[str, Any]:
+        """检查仓库版本，必要时调用宿主接口更新本插件。"""
+        result = check_and_update(
+            plugin_id=self.__class__.__name__,
+            current_version=self.plugin_version,
+            repo_url=self._update_repo,
+            mp_domain=settings.MP_DOMAIN() or "",
+            api_token=settings.API_TOKEN or "",
+            logger=logger,
+            tag="[订阅缺集哨兵/自动更新] ",
+        )
+        if manual:
+            try:
+                self.post_message(
+                    mtype=MessageType.Plugin,
+                    title="【订阅缺集哨兵】自动更新",
+                    text=(
+                        f"本地版本 {result['local']}，仓库版本 {result['remote'] or '-'}；"
+                        f"{'已触发更新' if result['updated'] else result['message']}"
+                    ),
+                )
+            except Exception as error:  # noqa: BLE001
+                logger.warning(f"订阅缺集哨兵自动更新通知失败：{error}")
+        return result
 
     # ------------------------------------------------------------------
     # Form / page / API
@@ -398,6 +447,58 @@ class SubscriptionGapGuard(_PluginBase):
                         ],
                     },
                     {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 4},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {
+                                            "model": "auto_update",
+                                            "label": "自动更新插件",
+                                            "color": "primary",
+                                            "hint": "开启后按检查周期比对仓库版本，发现新版本时自动重装本插件。",
+                                            "persistentHint": True,
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 4},
+                                "content": [
+                                    {
+                                        "component": "VTextField",
+                                        "props": {
+                                            "model": "update_cron",
+                                            "label": "更新检查周期（5 位 cron）",
+                                            "placeholder": "30 4 * * *",
+                                            "hint": "默认每天 04:30 检查一次。",
+                                            "persistentHint": True,
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 4},
+                                "content": [
+                                    {
+                                        "component": "VTextField",
+                                        "props": {
+                                            "model": "update_repo",
+                                            "label": "插件仓库地址",
+                                            "hint": "自动更新使用的 GitHub 仓库地址。",
+                                            "persistentHint": True,
+                                        },
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                    {
                         "component": "VAlert",
                         "props": {"type": "warning", "variant": "tonal"},
                         "text": (
@@ -422,6 +523,9 @@ class SubscriptionGapGuard(_PluginBase):
             "min_false_present": self._min_false_present,
             "notify_no_issue": self._notify_no_issue,
             "dry_run": self._dry_run,
+            "auto_update": self._auto_update,
+            "update_repo": self._update_repo,
+            "update_cron": self._update_cron,
         }
         return form, defaults
 

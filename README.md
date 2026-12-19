@@ -3,9 +3,11 @@
 本仓库包含以下 MoviePilot V3 插件：
 
 - **订阅缺集哨兵**（`SubscriptionGapGuard`）：定时比较媒体服务器实际季集与 MoviePilot 订阅进度，先报告，稳定后保守修复并补搜。
-- **QB 停滞种子清理**（`QBStallCleanup`）：定时清理 qBittorrent 停滞、超时未完成、文件丢失与「已整」低上传做种任务。说明见文末「QB 停滞种子清理」。
+- **QB 种子自动清理**（`QBStallCleanup`）：定时清理 qBittorrent 停滞、超时未完成、文件丢失与「已整」低上传做种任务。说明见文末「QB 种子自动清理」。
 
-插件市场仓库地址：`https://github.com/klxyymail/MoviePilot-Subscription-Gap-Guard`
+两个插件均支持自动更新：开启后按配置周期读取本仓库的 `package.v3.json`，发现更高版本时调用 MoviePilot 宿主接口自动重装。
+
+插件市场仓库地址：`https://github.com/klxyymail/MoviePilot-plugin`
 
 ---
 
@@ -104,7 +106,7 @@
 
 ---
 
-# QB 停滞种子清理 QBStallCleanup
+# QB 种子自动清理 QBStallCleanup
 
 本插件把独立脚本 `qb_stall_cleanup.py` 的 qBittorrent 清理规则移植进 MoviePilot：复用 MoviePilot 已配置的 qBittorrent 下载器，插件内不保存任何下载器地址、账号或令牌。
 
@@ -127,8 +129,8 @@
 
 ## 安装
 
-1. 在 MoviePilot 的 `PLUGIN_MARKET` 或插件市场设置中添加本仓库地址：`https://github.com/klxyymail/MoviePilot-Subscription-Gap-Guard`
-2. 刷新插件市场后搜索「QB停滞种子清理」安装。
+1. 在 MoviePilot 的 `PLUGIN_MARKET` 或插件市场设置中添加本仓库地址：`https://github.com/klxyymail/MoviePilot-plugin`
+2. 刷新插件市场后搜索「QB种子自动清理」安装。
 3. 要求 MoviePilot V3（`>=3.2.9`）。
 
 ## 配置说明
@@ -147,8 +149,15 @@
 | 已整上传阈值（KB/s） | 100 | 规则 D 的上传速度上限，低于该值才清理 |
 | 保护标签 | `HR,H&R,保种,做种` | 逗号分隔，任意进度一律保护 |
 | 已整标签 | `已整` | 逗号分隔，100% 做种任务需带该标签才允许按规则 D 清理 |
+| 自动更新插件 | 关 | 开启后按检查周期比对仓库版本，发现新版本时自动重装 |
+| 更新检查周期 | `30 4 * * *` | 默认每天 04:30 检查一次 |
+| 插件仓库地址 | `https://github.com/klxyymail/MoviePilot-plugin` | 自动更新使用的仓库地址 |
 
 插件详情页展示最近一次运行的摘要、命中明细（最多 50 条）与失败项；完整命中日志见插件日志。
+
+## 自动更新说明
+
+两个插件都内置了自动更新模块 `autoupdate.py`。开启「自动更新插件」后，插件会按「更新检查周期」读取「插件仓库地址」中的 `package.v3.json`，把仓库版本号与本地版本号比较；只有当仓库版本更高时，才调用 MoviePilot 宿主的插件安装接口强制重装插件。自动更新不依赖清理或巡检是否启用，也不在源码中保存任何令牌；宿主地址与 API 密钥在运行时从 MoviePilot 宿主配置读取。为避免意外，默认关闭自动更新。
 
 ## 与原脚本的差异
 
