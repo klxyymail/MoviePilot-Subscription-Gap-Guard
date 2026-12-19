@@ -14,5 +14,19 @@
       "v1.0.1": "修正 V3 运行时导入路径；支持 Emby 与飞牛影视；移除插件内所有外部地址。",
       "v1.0.0": "首次发布：定时巡检媒体库与活动电视剧订阅，先报告后按稳定次数保守修复 note、lack_episode 并触发订阅搜索。"
     }
+  },
+  "QBStallCleanup": {
+    "name": "QB停滞种子清理",
+    "description": "按进度、添加时长、任务状态、速度与「已整」做种时长自动清理 qBittorrent 停滞/超时种子，支持标签保护、试运行与通知。",
+    "labels": "下载器,qBittorrent,做种,清理,种子",
+    "version": "1.0.0",
+    "icon": "Qbittorrent_A.png",
+    "author": "klxyymail",
+    "level": 1,
+    "release": false,
+    "system_version": ">=3.2.9",
+    "history": {
+      "v1.0.0": "首次发布：移植 qb_stall_cleanup.py 的 A/B/C/D 四类清理规则，支持标签保护、试运行、定时执行、立即运行一次与通知。"
+    }
   }
 }
